@@ -1,0 +1,286 @@
+
+import unittest
+from unittest.mock import Mock
+
+from app.ai.scenario_generator import (
+    TestScenario,
+    ScenarioDocument,
+    fallback_scenarios,
+    build_scenario_prompt,
+    generate_page_scenarios,
+)
+
+
+class TestFallbackScenarios(unittest.TestCase):
+
+    def setUp(self):
+        self.page = {
+            "url": "https://example.com/predict",
+            "title": "Cattle Prediction",
+            "headings": ["Predict Disease"],
+            "links": [
+                {"text": "Home", "href": "/"},
+            ],
+            "inputs": [
+                {"name": "age", "type": "number"},
+            ],
+            "selects": [
+                {"name": "symptoms"},
+            ],
+            "textareas": [
+                {"name": "description"},
+            ],
+            "forms": [
+                {"id": "prediction-form"},
+            ],
+            "buttons": [
+                {"text": "Predict"},
+            ],
+        }
+
+    def test_generates_scenarios_from_observed_elements(self):
+        scenarios = fallback_scenarios(self.page)
+
+        self.assertGreater(len(scenarios), 0)
+        self.assertTrue(
+            any(s.test_type == "Navigation" for s in scenarios)
+        )
+        self.assertTrue(
+            any(s.test_type == "Form" for s in scenarios)
+        )
+        self.assertTrue(
+            any(s.test_type == "UI" for s in scenarios)
+        )
+
+    def test_fallback_scenarios_have_traceability(self):
+        scenarios = fallback_scenarios(self.page)
+
+        for scenario in scenarios:
+            self.assertEqual(
+                scenario.source_url,
+                self.page["url"],
+            )
+            self.assertTrue(scenario.evidence)
+            self.assertTrue(scenario.steps)
+
+    def test_generates_page_load_scenario_when_no_elements_exist(self):
+        page = {
+            "url": "https://example.com/empty",
+            "title": "",
+            "headings": [],
+            "links": [],
+            "inputs": [],
+            "selects": [],
+            "textareas": [],
+            "forms": [],
+            "buttons": [],
+        }
+
+        scenarios = fallback_scenarios(page)
+
+        self.assertEqual(len(scenarios), 1)
+        self.assertEqual(
+            scenarios[0].title,
+            "Verify page loads",
+        )
+
+    def test_assigns_temporary_scenario_ids(self):
+        scenarios = fallback_scenarios(self.page)
+
+        self.assertEqual(
+            scenarios[0].scenario_id,
+            "TEMP-001",
+        )
+
+
+class TestBuildScenarioPrompt(unittest.TestCase):
+
+    def test_prompt_includes_page_analysis_and_requirements(self):
+        page = {
+            "url": "https://example.com/predict",
+            "title": "Prediction",
+            "headings": ["Predict Disease"],
+            "text": "Enter cattle details.",
+            "links": [],
+            "inputs": [{"name": "age"}],
+            "selects": [],
+            "textareas": [],
+            "forms": [],
+            "buttons": [],
+        }
+
+        analysis = {
+            "analysis": {
+                "page_purpose": "Prediction",
+            },
+            "analysis_source": "gemini",
+        }
+
+        requirements = [
+            {
+                "requirement_id": "REQ-001",
+                "title": "Age input",
+                "source_url": page["url"],
+                "evidence": ["Observed input: age"],
+            }
+        ]
+
+        prompt = build_scenario_prompt(
+            page,
+            analysis,
+            requirements,
+        )
+
+        self.assertIn(page["url"], prompt)
+        self.assertIn("Prediction", prompt)
+        self.assertIn("REQ-001", prompt)
+        self.assertIn("Observed input: age", prompt)
+
+    def test_prompt_limits_visible_text_and_links(self):
+        page = {
+            "url": "https://example.com",
+            "text": "x" * 3000,
+            "links": [
+                {"text": f"Link {i}", "href": f"/{i}"}
+                for i in range(40)
+            ],
+        }
+
+        prompt = build_scenario_prompt(
+            page,
+            {},
+            [],
+        )
+
+        self.assertNotIn("x" * 1501, prompt)
+        self.assertIn("Link 29", prompt)
+        self.assertNotIn("Link 30", prompt)
+
+
+class TestGeneratePageScenarios(unittest.TestCase):
+
+    def setUp(self):
+        self.page = {
+            "url": "https://example.com/predict",
+            "title": "Prediction",
+            "headings": ["Predict Disease"],
+            "links": [],
+            "inputs": [{"name": "age"}],
+            "selects": [],
+            "textareas": [],
+            "forms": [],
+            "buttons": [],
+        }
+
+        self.scenario = TestScenario(
+            scenario_id="TEMP-001",
+            title="Verify age input",
+            objective="Check that the age input is displayed.",
+            source_url=self.page["url"],
+            preconditions=["The application page is accessible."],
+            steps=[
+                "Open the prediction page.",
+                "Locate the age input.",
+            ],
+            expected_result="The age input is visible.",
+            priority="Medium",
+            test_type="Form",
+            evidence=["Observed input: age"],
+        )
+
+    def test_returns_gemini_scenarios_when_llm_succeeds(self):
+        llm = Mock()
+        structured_llm = Mock()
+
+        structured_llm.invoke.return_value = ScenarioDocument(
+            scenarios=[self.scenario]
+        )
+        llm.with_structured_output.return_value = structured_llm
+
+        scenarios, source = generate_page_scenarios(
+            self.page,
+            {},
+            [],
+            llm,
+        )
+
+        self.assertEqual(source, "gemini")
+        self.assertEqual(scenarios, [self.scenario])
+
+        llm.with_structured_output.assert_called_once_with(
+            ScenarioDocument
+        )
+        structured_llm.invoke.assert_called_once()
+
+    def test_returns_fallback_when_llm_fails(self):
+        llm = Mock()
+        llm.with_structured_output.side_effect = RuntimeError(
+            "Simulated Gemini failure"
+        )
+
+        scenarios, source = generate_page_scenarios(
+            self.page,
+            {},
+            [],
+            llm,
+        )
+
+        self.assertEqual(source, "fallback")
+        self.assertGreater(len(scenarios), 0)
+
+    def test_returns_fallback_when_llm_is_missing(self):
+        scenarios, source = generate_page_scenarios(
+            self.page,
+            {},
+            [],
+            llm=None,
+        )
+
+        self.assertEqual(source, "fallback")
+        self.assertGreater(len(scenarios), 0)
+
+    def test_returns_fallback_when_gemini_returns_empty_scenarios(self):
+        llm = Mock()
+        structured_llm = Mock()
+
+        structured_llm.invoke.return_value = ScenarioDocument(
+            scenarios=[]
+        )
+        llm.with_structured_output.return_value = structured_llm
+
+        scenarios, source = generate_page_scenarios(
+            self.page,
+            {},
+            [],
+            llm,
+        )
+
+        self.assertEqual(source, "fallback")
+        self.assertGreater(len(scenarios), 0)
+
+    def test_returns_fallback_when_source_url_does_not_match(self):
+        llm = Mock()
+        structured_llm = Mock()
+
+        invalid_scenario = self.scenario.model_copy(
+            update={"source_url": "https://other.example.com"}
+        )
+
+        structured_llm.invoke.return_value = ScenarioDocument(
+            scenarios=[invalid_scenario]
+        )
+        llm.with_structured_output.return_value = structured_llm
+
+        scenarios, source = generate_page_scenarios(
+            self.page,
+            {},
+            [],
+            llm,
+        )
+
+        self.assertEqual(source, "fallback")
+        self.assertGreater(len(scenarios), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

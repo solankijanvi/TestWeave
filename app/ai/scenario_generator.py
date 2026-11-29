@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+
 ROOT_DIR = Path(__file__).resolve().parents[2]
 CRAWL_FILE = ROOT_DIR / "data" / "application.json"
 ANALYSIS_FILE = ROOT_DIR / "data" / "ai_analysis.json"
@@ -18,22 +19,23 @@ class TestScenario(BaseModel):
     scenario_id: str
     title: str
     objective: str
-    source_url: str
+    source_url: str = Field(min_length=1)
     preconditions: list[str] = Field(default_factory=list)
     steps: list[str] = Field(min_length=1)
     expected_result: str
     priority: Literal["High", "Medium", "Low"]
-    test_type: Literal["UI", "Navigation", "Form", "Validation", "Functional"]
-    evidence: list[str] = Field(default_factory=list)
+    test_type: Literal[
+        "UI", "Navigation", "Form", "Validation", "Functional"
+    ]
+    evidence: list[str] = Field(min_length=1)
 
 
 class ScenarioDocument(BaseModel):
     scenarios: list[TestScenario]
 
 
-    
 def fallback_scenarios(page: dict) -> list[TestScenario]:
-    """Generate page-specific scenarios using only observed crawl evidence."""
+    """Generate page-specific scenarios using observed crawl evidence."""
     url = page.get("url", "")
     scenarios = []
 
@@ -45,6 +47,11 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
         test_type: str,
         evidence: list[str],
     ) -> None:
+        valid_evidence = [item for item in evidence if item.strip()]
+
+        if not valid_evidence:
+            valid_evidence = [f"Page URL: {url}"]
+
         scenarios.append(
             TestScenario(
                 scenario_id=f"TEMP-{len(scenarios) + 1:03d}",
@@ -56,7 +63,7 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
                 expected_result=expected,
                 priority="Medium",
                 test_type=test_type,
-                evidence=evidence,
+                evidence=valid_evidence,
             )
         )
 
@@ -73,7 +80,7 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
     forms = page.get("forms", [])
     buttons = page.get("buttons", [])
 
-    # 1. Verify the page's observed title and headings.
+    # 1. Verify observed page title and headings.
     if title or headings:
         expected_parts = []
 
@@ -82,7 +89,8 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
 
         if headings:
             expected_parts.append(
-                "visible heading text: " + ", ".join(f'"{h}"' for h in headings)
+                "visible heading text: "
+                + ", ".join(f'"{heading}"' for heading in headings)
             )
 
         add(
@@ -91,9 +99,11 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
             [
                 f"Open {url}.",
                 "Read the document title and inspect the visible page headings.",
-                "Compare the observed values with the values recorded in the evidence.",
+                "Compare the displayed values with the recorded crawl evidence.",
             ],
-            "Verify that " + " and ".join(expected_parts) + " match the observed crawl evidence.",
+            "Verify that "
+            + " and ".join(expected_parts)
+            + " match the observed crawl evidence.",
             "UI",
             [
                 f"Observed title: {title}",
@@ -101,8 +111,9 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
             ],
         )
 
-    # 2. Check navigation links individually, grouping only links with the same label.
+    # 2. Verify observed navigation links.
     link_groups = {}
+
     for link in links:
         label = (link.get("text") or "").strip()
         href = (link.get("href") or "").strip()
@@ -112,9 +123,10 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
 
     for label, hrefs in link_groups.items():
         observed_targets = sorted(hrefs)
+
         add(
             f"Verify navigation link: {label}",
-            f"Verify that the observed link labelled '{label}' is present with its recorded destination.",
+            f"Verify that the observed link '{label}' has its recorded destination.",
             [
                 f"Open {url}.",
                 f"Locate the link labelled '{label}'.",
@@ -123,7 +135,7 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
             (
                 f'The link "{label}" is visible and its destination matches '
                 f"one of the observed href values: {', '.join(observed_targets)}. "
-                "This check verifies the recorded destination, not successful navigation."
+                "This does not verify successful navigation."
             ),
             "Navigation",
             [
@@ -132,7 +144,7 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
             ],
         )
 
-    # 3. Verify discovered form controls without inventing validation rules.
+    # 3. Verify observed form controls.
     controls = []
 
     for item in inputs:
@@ -164,20 +176,19 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
             [
                 f"Open {url}.",
                 "Locate each control listed in the evidence.",
-                "Record whether each control is visible and can be focused or selected as appropriate.",
+                "Record whether each control is visible and can be focused or selected.",
             ],
             (
-                "Each observed control is present and available for its intended basic interaction. "
+                "Each observed control is present and available for basic interaction. "
                 "Record any missing, hidden, or unusable control. "
                 "Business rules and required-field behavior are not inferred."
             ),
             "Form",
-            controls + [
-                f"Observed forms: {json.dumps(forms, ensure_ascii=False)}"
-            ],
+            controls
+            + [f"Observed forms: {json.dumps(forms, ensure_ascii=False)}"],
         )
 
-    # 4. Buttons are checked for presence, not assumed to have a particular outcome.
+    # 4. Verify observed buttons.
     for button in buttons:
         label = (
             button.get("text")
@@ -188,21 +199,22 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
 
         add(
             f"Verify button is available: {label}",
-            f"Check that the observed button '{label}' is present and available for interaction.",
+            f"Check that the observed button '{label}' is present and available.",
             [
                 f"Open {url}.",
                 f"Locate the button '{label}'.",
-                "Check visibility and enabled state. Activate it only when doing so is safe, then record the observed result.",
+                "Check its visibility and enabled state.",
             ],
             (
                 f'The button "{label}" is visible and its enabled state can be determined. '
-                "Any post-click behavior must be compared with an independently confirmed requirement."
+                "Any post-click behavior must be compared with an independently "
+                "confirmed requirement."
             ),
             "UI",
             [f"Observed button: {json.dumps(button, ensure_ascii=False)}"],
         )
 
-    # 5. Provide a useful fallback for pages with no other observable elements.
+    # 5. Fallback for pages without other observable elements.
     if not scenarios:
         add(
             "Verify page loads",
@@ -212,14 +224,115 @@ def fallback_scenarios(page: dict) -> list[TestScenario]:
                 "Check the resulting URL, document title, and visible body content.",
             ],
             (
-                "Record whether the page loads and whether a title or body content is present. "
-                "Do not assume a successful business operation from page loading alone."
+                "Record whether the page loads and whether a title or body content "
+                "is present. Do not assume a successful business operation."
             ),
             "UI",
-            [f"Observed title: {title}", f"Observed headings: {headings}"],
+            [
+                f"Observed title: {title}",
+                f"Observed headings: {json.dumps(headings, ensure_ascii=False)}",
+            ],
         )
 
     return scenarios
+
+
+def build_scenario_prompt(
+    page: dict,
+    page_analysis: dict,
+    requirements: list[dict],
+) -> str:
+    """Build a grounded scenario-generation prompt for one page."""
+
+    context = {
+        "page": {
+            "url": page.get("url", ""),
+            "title": page.get("title", ""),
+            "headings": page.get("headings", []),
+            "text": page.get("text", "")[:1500],
+            "links": page.get("links", [])[:30],
+            "inputs": page.get("inputs", []),
+            "selects": page.get("selects", []),
+            "textareas": page.get("textareas", []),
+            "forms": page.get("forms", []),
+            "buttons": page.get("buttons", []),
+        },
+        "analysis": page_analysis,
+        "requirements": requirements,
+    }
+
+    return f"""
+You are a senior software test analyst.
+Generate concise, non-duplicative test scenarios for this page.
+
+Rules:
+- Use only the supplied crawl observations, analysis, and requirements.
+- Cover meaningful navigation, visible UI, forms, and input controls.
+- Do not claim backend behavior is proven by a crawl.
+- Include positive and negative scenarios only where evidence supports them.
+- Every scenario must have actionable steps and an observable expected result.
+- Do not invent required fields, validation rules, or business rules.
+- Every scenario must include its exact source URL and non-empty evidence.
+- Every scenario source_url must equal the page URL supplied below.
+- Use priority High, Medium, or Low.
+- Use test_type UI, Navigation, Form, Validation, or Functional.
+- Return a ScenarioDocument containing a scenarios list.
+- Use temporary IDs; the program assigns final IDs.
+
+Application evidence:
+{json.dumps(context, ensure_ascii=False, indent=2)}
+"""
+
+
+
+def generate_page_scenarios(
+    page: dict,
+    page_analysis: dict,
+    requirements: list[dict],
+    llm=None,
+) -> tuple[list[TestScenario], str]:
+    """Generate scenarios with Gemini or use evidence-based fallback."""
+
+    if llm is None:
+        return fallback_scenarios(page), "fallback"
+
+    try:
+        prompt = build_scenario_prompt(
+            page,
+            page_analysis,
+            requirements,
+        )
+
+        generated = llm.with_structured_output(
+            ScenarioDocument
+        ).invoke(prompt)
+
+        if isinstance(generated, dict):
+            generated = ScenarioDocument.model_validate(generated)
+        elif not isinstance(generated, ScenarioDocument):
+            generated = ScenarioDocument.model_validate(generated)
+
+        if not generated.scenarios:
+            raise ValueError("Gemini returned an empty scenario list.")
+
+        page_url = page.get("url", "")
+
+        for scenario in generated.scenarios:
+            if scenario.source_url != page_url:
+                raise ValueError(
+                    "Scenario source URL does not match page URL."
+                )
+
+        return generated.scenarios, "gemini"
+
+    except Exception as exc:
+        print(
+            f"  Scenario generation failed ({type(exc).__name__}); "
+            "using evidence-based fallback."
+        )
+        return fallback_scenarios(page), "fallback"
+
+
 
 def main():
     load_dotenv(ROOT_DIR / ".env")
@@ -228,21 +341,29 @@ def main():
         if not path.exists():
             raise FileNotFoundError(f"Required file not found: {path}")
 
-    with CRAWL_FILE.open(encoding="utf-8") as f:
-        crawl = json.load(f)
-    with ANALYSIS_FILE.open(encoding="utf-8") as f:
-        analysis = json.load(f)
-    with REQUIREMENTS_FILE.open(encoding="utf-8") as f:
-        requirements_doc = json.load(f)
+    with CRAWL_FILE.open(encoding="utf-8") as file:
+        crawl = json.load(file)
+
+    with ANALYSIS_FILE.open(encoding="utf-8") as file:
+        analysis = json.load(file)
+
+    with REQUIREMENTS_FILE.open(encoding="utf-8") as file:
+        requirements_doc = json.load(file)
 
     analysis_by_url = {
-        p["url"]: p for p in analysis.get("pages", [])
+        page["url"]: page
+        for page in analysis.get("pages", [])
     }
+
     requirements_by_url = {}
-    for req in requirements_doc.get("requirements", []):
-        requirements_by_url.setdefault(req["source_url"], []).append(req)
+
+    for requirement in requirements_doc.get("requirements", []):
+        requirements_by_url.setdefault(
+            requirement["source_url"], []
+        ).append(requirement)
 
     llm = None
+
     if os.getenv("GEMINI_API_KEY"):
         llm = ChatGoogleGenerativeAI(
             model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
@@ -259,63 +380,22 @@ def main():
         url = page.get("url", "")
         print(f"Generating scenarios for {url}")
 
-        context = {
-            "page": {
-                "url": url,
-                "title": page.get("title", ""),
-                "headings": page.get("headings", []),
-                "text": page.get("text", "")[:1500],
-                "links": page.get("links", [])[:30],
-                "inputs": page.get("inputs", []),
-                "selects": page.get("selects", []),
-                "textareas": page.get("textareas", []),
-                "forms": page.get("forms", []),
-                "buttons": page.get("buttons", []),
-            },
-            "analysis": analysis_by_url.get(url, {}),
-            "requirements": requirements_by_url.get(url, []),
-        }
+        page_scenarios, source = generate_page_scenarios(
+            page=page,
+            page_analysis=analysis_by_url.get(url, {}),
+            requirements=requirements_by_url.get(url, []),
+            llm=llm,
+        )
 
-        generated = None
-        if llm:
-            prompt = f"""
-You are a senior software test analyst.
-Generate a concise, non-duplicative set of test scenarios for this page.
-
-Rules:
-- Use only supplied crawl observations and analysis.
-- Cover meaningful navigation, visible UI, forms, and input controls.
-- Do not claim backend behavior is proven by a crawl.
-- Include positive and negative scenarios only where evidence supports them.
-- Each scenario must have actionable steps and an observable expected result.
-- Do not invent required fields, validation rules, or business rules.
-- Include source URL and evidence for each scenario.
-- Use priority High, Medium, or Low.
-- Use test_type UI, Navigation, Form, Validation, or Functional.
-- Return ScenarioDocument with a scenarios list.
-- Use temporary IDs; the program assigns final IDs.
-
-Application evidence:
-{json.dumps(context, ensure_ascii=False, indent=2)}
-"""
-            try:
-                generated = llm.with_structured_output(
-                    ScenarioDocument
-                ).invoke(prompt)
-                gemini_pages += 1
-                print("  Source: Gemini + LangChain")
-            except Exception as exc:
-                fallback_pages += 1
-                print(f"  LLM unavailable ({type(exc).__name__}); using fallback.")
+        # Count each page exactly once using the helper's returned source.
+        if source == "gemini":
+            gemini_pages += 1
+            print("  Source: Gemini + LangChain")
         else:
             fallback_pages += 1
-            print("  API key missing; using fallback.")
+            print("  Source: evidence-based fallback")
 
-        if generated is not None and generated.scenarios:
-            page_scenarios = generated.scenarios
-        else:
-            page_scenarios = fallback_scenarios(page)
-
+        # Assign globally sequential scenario IDs.
         for scenario in page_scenarios:
             scenario.scenario_id = f"TS-{len(all_scenarios) + 1:03d}"
             all_scenarios.append(scenario)
@@ -326,11 +406,14 @@ Application evidence:
         "total_scenarios": len(all_scenarios),
         "pages_with_gemini_generation": gemini_pages,
         "pages_using_fallback": fallback_pages,
-        "scenarios": [s.model_dump() for s in all_scenarios],
+        "scenarios": [
+            scenario.model_dump()
+            for scenario in all_scenarios
+        ],
     }
 
-    with OUTPUT_FILE.open("w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    with OUTPUT_FILE.open("w", encoding="utf-8") as file:
+        json.dump(result, file, ensure_ascii=False, indent=2)
 
     print(f"\nSaved: {OUTPUT_FILE}")
     print(f"Total scenarios: {len(all_scenarios)}")
