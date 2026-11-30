@@ -79,6 +79,46 @@ def validate_scenario_grounding(
             "is not established by crawl evidence."
         )
 
+
+def find_duplicate_scenarios(
+    scenarios: list[TestScenario],
+) -> list[tuple[str, str]]:
+    """Return pairs of scenarios with identical normalized test content."""
+
+    def normalize(value: str) -> str:
+        return " ".join(value.casefold().split())
+
+    duplicates = []
+
+    for index, first in enumerate(scenarios):
+        for second in scenarios[index + 1:]:
+            if normalize(first.source_url) != normalize(second.source_url):
+                continue
+
+            if first.test_type != second.test_type:
+                continue
+
+            first_content = (
+                normalize(first.title),
+                normalize(first.objective),
+                tuple(normalize(step) for step in first.steps),
+                normalize(first.expected_result),
+            )
+
+            second_content = (
+                normalize(second.title),
+                normalize(second.objective),
+                tuple(normalize(step) for step in second.steps),
+                normalize(second.expected_result),
+            )
+
+            if first_content == second_content:
+                duplicates.append(
+                    (first.scenario_id, second.scenario_id)
+                )
+
+    return duplicates
+
 class ScenarioDocument(BaseModel):
     scenarios: list[TestScenario]
 
@@ -451,10 +491,26 @@ def main():
             scenario.scenario_id = f"TS-{len(all_scenarios) + 1:03d}"
             all_scenarios.append(scenario)
 
+    # Detect duplicate scenarios without removing any scenarios.
+    duplicate_pairs = find_duplicate_scenarios(all_scenarios)
+
+    print(f"\nDuplicate scenario pairs: {len(duplicate_pairs)}")
+
+    for first_id, second_id in duplicate_pairs:
+        print(f"  {first_id} <-> {second_id}")
+
     result = {
         "application_url": crawl.get("start_url", ""),
         "total_pages": len(crawl.get("pages", [])),
         "total_scenarios": len(all_scenarios),
+        "duplicate_scenario_count": len(duplicate_pairs),
+        "duplicate_scenarios": [
+            {
+                "first_scenario_id": first_id,
+                "second_scenario_id": second_id,
+            }
+            for first_id, second_id in duplicate_pairs
+        ],
         "pages_with_gemini_generation": gemini_pages,
         "pages_using_fallback": fallback_pages,
         "scenarios": [

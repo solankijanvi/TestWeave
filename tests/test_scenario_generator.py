@@ -8,8 +8,126 @@ from app.ai.scenario_generator import (
     build_scenario_prompt,
     generate_page_scenarios,
     validate_scenario_grounding,
+    find_duplicate_scenarios,
 )
 
+class TestFindDuplicateScenarios(unittest.TestCase):
+
+    def setUp(self):
+        self.scenario = TestScenario(
+            scenario_id="TS-001",
+            title="Verify Predict button",
+            objective="Check Predict button visibility",
+            source_url="https://example.com/predict",
+            preconditions=["Page is loaded"],
+            steps=["Open the page", "Check the Predict button"],
+            expected_result="The Predict button is visible",
+            priority="High",
+            test_type="UI",
+            evidence=["Observed Predict button"],
+        )
+
+    def test_detects_exact_duplicate_scenarios(self):
+        duplicate = self.scenario.model_copy(
+            update={"scenario_id": "TS-002"}
+        )
+
+        result = find_duplicate_scenarios(
+            [self.scenario, duplicate]
+        )
+
+        self.assertEqual(result, [("TS-001", "TS-002")])
+
+    def test_does_not_match_different_source_urls(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "source_url": "https://example.com/reviews",
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [],
+        )
+
+    def test_does_not_match_different_test_types(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "test_type": "Functional",
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [],
+        )
+
+    def test_does_not_match_different_steps(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "steps": ["Open the page", "Check the Submit button"],
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [],
+        )
+
+    def test_does_not_match_different_expected_results(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "expected_result": "The Predict button is enabled",
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [],
+        )
+
+    def test_ignores_case_and_extra_whitespace(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "title": "  VERIFY PREDICT BUTTON ",
+                "objective": "CHECK   PREDICT BUTTON VISIBILITY",
+                "steps": [
+                    " Open the page ",
+                    "CHECK THE PREDICT BUTTON",
+                ],
+                "expected_result": "THE PREDICT BUTTON IS VISIBLE ",
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [("TS-001", "TS-002")],
+        )
+
+    def test_ignores_priority_and_evidence(self):
+        other = self.scenario.model_copy(
+            update={
+                "scenario_id": "TS-002",
+                "priority": "Low",
+                "evidence": ["Different evidence"],
+            }
+        )
+
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario, other]),
+            [("TS-001", "TS-002")],
+        )
+
+    def test_returns_no_duplicates_for_single_scenario(self):
+        self.assertEqual(
+            find_duplicate_scenarios([self.scenario]),
+            [],
+        )
 
 class TestFallbackScenarios(unittest.TestCase):
 
