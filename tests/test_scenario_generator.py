@@ -9,6 +9,7 @@ from app.ai.scenario_generator import (
     generate_page_scenarios,
     validate_scenario_grounding,
     find_duplicate_scenarios,
+    validate_scenario_quality,
 )
 
 class TestFindDuplicateScenarios(unittest.TestCase):
@@ -519,6 +520,182 @@ class TestGeneratePageScenarios(unittest.TestCase):
         self.assertEqual(source, "fallback")
         self.assertGreater(len(scenarios), 0)
 
+
+class TestScenarioQuality(unittest.TestCase):
+
+    def setUp(self):
+        self.scenario = TestScenario(
+            scenario_id="TS-001",
+            title="Verify Predict button visibility",
+            objective="Check that the Predict button is displayed.",
+            source_url="https://example.com/predict",
+            preconditions=["The prediction page is accessible."],
+            steps=[
+                "Open the prediction page.",
+                "Locate the Predict button.",
+            ],
+            expected_result="The Predict button is visible.",
+            priority="High",
+            test_type="UI",
+            evidence=["Observed button: Predict"],
+        )
+
+    def test_valid_scenario_has_no_quality_findings(self):
+        findings = validate_scenario_quality(self.scenario)
+
+        self.assertEqual(findings, [])
+
+    def test_detects_blank_title(self):
+        scenario = self.scenario.model_copy(update={"title": "   "})
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "title"
+                and finding["severity"] == "High"
+                for finding in findings
+            )
+        )
+
+    def test_detects_blank_objective(self):
+        scenario = self.scenario.model_copy(update={"objective": ""})
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(finding["field"] == "objective" for finding in findings)
+        )
+
+    def test_detects_blank_expected_result(self):
+        scenario = self.scenario.model_copy(
+            update={"expected_result": "  "}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "expected_result"
+                for finding in findings
+            )
+        )
+
+    def test_detects_blank_step(self):
+        scenario = self.scenario.model_copy(
+            update={"steps": ["Open the page.", "   "]}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(finding["field"] == "steps" for finding in findings)
+        )
+
+    def test_detects_blank_evidence_item(self):
+        scenario = self.scenario.model_copy(
+            update={"evidence": ["Observed button", " "]}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(finding["field"] == "evidence" for finding in findings)
+        )
+
+    def test_detects_vague_objective(self):
+        scenario = self.scenario.model_copy(
+            update={"objective": "Test functionality"}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "objective"
+                and finding["severity"] == "Medium"
+                for finding in findings
+            )
+        )
+
+    def test_detects_vague_title(self):
+        scenario = self.scenario.model_copy(
+            update={"title": "Test functionality"}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "title"
+                and finding["severity"] == "Medium"
+                for finding in findings
+            )
+        )
+
+    def test_detects_unobservable_expected_result(self):
+        scenario = self.scenario.model_copy(
+            update={
+                "expected_result": "Everything works as expected."
+            }
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "expected_result"
+                and finding["severity"] == "High"
+                for finding in findings
+            )
+        )
+
+    def test_findings_include_required_fields(self):
+        scenario = self.scenario.model_copy(update={"title": ""})
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(findings)
+
+        for finding in findings:
+            self.assertEqual(
+                set(finding),
+                {"scenario_id", "severity", "field", "message"},
+            )
+            self.assertEqual(finding["scenario_id"], "TS-001")
+
+    def test_quality_validation_does_not_modify_scenario(self):
+        original = self.scenario.model_dump()
+
+        validate_scenario_quality(self.scenario)
+
+        self.assertEqual(self.scenario.model_dump(), original)
+
+    def test_empty_preconditions_are_allowed(self):
+        scenario = self.scenario.model_copy(
+            update={"preconditions": []}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertFalse(
+            any(finding["field"] == "preconditions" for finding in findings)
+        )
+
+    def test_vague_phrase_detection_ignores_case_and_extra_whitespace(self):
+        scenario = self.scenario.model_copy(
+            update={"title": "  TEST   FUNCTIONALITY  "}
+        )
+
+        findings = validate_scenario_quality(scenario)
+
+        self.assertTrue(
+            any(
+                finding["field"] == "title"
+                and finding["severity"] == "Medium"
+                for finding in findings
+            )
+        )
 
 if __name__ == "__main__":
     unittest.main()

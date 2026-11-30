@@ -119,9 +119,97 @@ def find_duplicate_scenarios(
 
     return duplicates
 
+def validate_scenario_quality(
+    scenario: TestScenario,
+) -> list[dict]:
+    """Return quality findings without modifying the scenario."""
+
+    findings = []
+
+    def add_finding(severity: str, field: str, message: str):
+        findings.append(
+            {
+                "scenario_id": scenario.scenario_id,
+                "severity": severity,
+                "field": field,
+                "message": message,
+            }
+        )
+
+    required_fields = {
+        "title": scenario.title,
+        "objective": scenario.objective,
+        "expected_result": scenario.expected_result,
+    }
+
+    for field, value in required_fields.items():
+        if not value or not value.strip():
+            add_finding(
+                "High",
+                field,
+                f"{field.replace('_', ' ').capitalize()} is empty.",
+            )
+
+    for index, step in enumerate(scenario.steps, start=1):
+        if not step or not step.strip():
+            add_finding("High", "steps", f"Step {index} is empty.")
+
+    for index, evidence in enumerate(scenario.evidence, start=1):
+        if not evidence or not evidence.strip():
+            add_finding(
+                "High", "evidence", f"Evidence item {index} is empty."
+            )
+
+    vague_phrases = (
+        "test functionality",
+        "check functionality",
+        "test the system",
+        "check the system",
+        "verify the system",
+        "test everything",
+        "check everything",
+    )
+
+    for field in ("title", "objective"):
+        value = required_fields[field]
+
+        if value and value.strip():
+            normalized = " ".join(value.casefold().split())
+
+            if normalized in vague_phrases:
+                add_finding(
+                    "Medium",
+                    field,
+                    f"{field.replace('_', ' ').capitalize()} "
+                    "is too generic to identify the specific test.",
+                )
+
+    expected_result = scenario.expected_result
+
+    vague_expected_results = (
+        "everything works",
+        "everything works as expected",
+        "the system works",
+        "the application works",
+        "it works as expected",
+    )
+
+    if expected_result and expected_result.strip():
+        normalized_expected = " ".join(
+            expected_result.casefold().split()
+        ).rstrip(" .!")
+
+        if normalized_expected in vague_expected_results:
+            add_finding(
+                "High",
+                "expected_result",
+                "Expected result does not describe an observable outcome.",
+            )
+
+    return findings
+
 class ScenarioDocument(BaseModel):
     scenarios: list[TestScenario]
-
 
 def fallback_scenarios(page: dict) -> list[TestScenario]:
     """Generate page-specific scenarios using observed crawl evidence."""
@@ -491,6 +579,31 @@ def main():
             scenario.scenario_id = f"TS-{len(all_scenarios) + 1:03d}"
             all_scenarios.append(scenario)
 
+    # Validate scenario quality without modifying or removing scenarios.
+    quality_findings = []
+
+    for scenario in all_scenarios:
+        quality_findings.extend(
+            validate_scenario_quality(scenario)
+        )
+
+    quality_summary = {
+        "total_findings": len(quality_findings),
+        "high": sum(
+            finding["severity"] == "High"
+            for finding in quality_findings
+        ),
+        "medium": sum(
+            finding["severity"] == "Medium"
+            for finding in quality_findings
+        ),
+    }
+
+    print("\nScenario quality findings:")
+    print(f"  Total: {quality_summary['total_findings']}")
+    print(f"  High: {quality_summary['high']}")
+    print(f"  Medium: {quality_summary['medium']}")
+
     # Detect duplicate scenarios without removing any scenarios.
     duplicate_pairs = find_duplicate_scenarios(all_scenarios)
 
@@ -511,6 +624,8 @@ def main():
             }
             for first_id, second_id in duplicate_pairs
         ],
+        "scenario_quality_summary": quality_summary,
+        "scenario_quality_findings": quality_findings,
         "pages_with_gemini_generation": gemini_pages,
         "pages_using_fallback": fallback_pages,
         "scenarios": [
