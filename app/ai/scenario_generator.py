@@ -30,6 +30,55 @@ class TestScenario(BaseModel):
     evidence: list[str] = Field(min_length=1)
 
 
+def validate_scenario_grounding(
+    scenario: TestScenario,
+    page: dict,
+) -> None:
+    """Reject unsupported form-processing claims based on crawl evidence."""
+
+    if scenario.test_type != "Form":
+        return
+
+    if not page.get("forms"):
+        return
+
+    # Steps may legitimately say "click the Submit button".
+    # Check the claimed outcome, not the interaction instruction.
+    claim_text = " ".join(
+        [
+            scenario.title,
+            scenario.objective,
+            scenario.expected_result,
+        ]
+    ).lower()
+
+    unsupported_claims = (
+        "post request",
+        "http request",
+        "post to",
+        "post method",
+        "server",
+        "backend",
+        "database",
+        "response received",
+        "successfully submitted",
+        "successfully processed",
+        "successfully saved",
+        "submission successful",
+        "data saved",
+        "data stored",
+        "record created",
+        "data processed",
+        "success message",
+        "confirmation message",
+    )
+
+    if any(claim in claim_text for claim in unsupported_claims):
+        raise ValueError(
+            "Scenario claims form-processing behavior that "
+            "is not established by crawl evidence."
+        )
+
 class ScenarioDocument(BaseModel):
     scenarios: list[TestScenario]
 
@@ -322,6 +371,8 @@ def generate_page_scenarios(
                 raise ValueError(
                     "Scenario source URL does not match page URL."
                 )
+
+            validate_scenario_grounding(scenario, page)
 
         return generated.scenarios, "gemini"
 

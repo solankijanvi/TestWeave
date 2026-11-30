@@ -1,4 +1,3 @@
-
 import unittest
 from unittest.mock import Mock
 
@@ -8,6 +7,7 @@ from app.ai.scenario_generator import (
     fallback_scenarios,
     build_scenario_prompt,
     generate_page_scenarios,
+    validate_scenario_grounding,
 )
 
 
@@ -156,6 +156,76 @@ class TestBuildScenarioPrompt(unittest.TestCase):
         self.assertIn("Link 29", prompt)
         self.assertNotIn("Link 30", prompt)
 
+class TestScenarioGrounding(unittest.TestCase):
+
+    def setUp(self):
+        self.page = {
+            "url": "https://example.com/contact",
+            "forms": [{"id": "contact-form"}],
+        }
+
+    def create_scenario(self, expected_result, test_type="Form"):
+        return TestScenario(
+            scenario_id="TEMP-001",
+            title="Verify contact form",
+            objective="Check the contact form.",
+            source_url=self.page["url"],
+            preconditions=["The contact page is accessible."],
+            steps=[
+                "Open the contact page.",
+                "Locate the contact form.",
+            ],
+            expected_result=expected_result,
+            priority="Medium",
+            test_type=test_type,
+            evidence=["Observed contact form."],
+        )
+
+    def test_rejects_unsupported_post_request_claim(self):
+        scenario = self.create_scenario(
+            "The contact form submits a POST request "
+            "with the populated field values."
+        )
+
+        with self.assertRaisesRegex(ValueError, "not established"):
+            validate_scenario_grounding(scenario, self.page)
+
+    def test_rejects_unsupported_server_processing_claim(self):
+        scenario = self.create_scenario(
+            "The server processes and stores the submitted data."
+        )
+
+        with self.assertRaisesRegex(ValueError, "not established"):
+            validate_scenario_grounding(scenario, self.page)
+
+    def test_allows_form_visibility_check(self):
+        scenario = self.create_scenario(
+            "The contact form is visible on the page."
+        )
+
+        validate_scenario_grounding(scenario, self.page)
+
+    def test_allows_field_and_button_visibility_check(self):
+        scenario = self.create_scenario(
+            "The name field and Submit button are visible."
+        )
+
+        validate_scenario_grounding(scenario, self.page)
+
+    def test_allows_successfully_displayed_form(self):
+        scenario = self.create_scenario(
+            "The contact form is successfully displayed."
+        )
+
+        validate_scenario_grounding(scenario, self.page)
+
+    def test_rejects_successfully_submitted_form(self):
+        scenario = self.create_scenario(
+            "The contact form is successfully submitted."
+        )
+
+        with self.assertRaisesRegex(ValueError, "not established"):
+            validate_scenario_grounding(scenario, self.page)
 
 class TestGeneratePageScenarios(unittest.TestCase):
 
@@ -211,6 +281,56 @@ class TestGeneratePageScenarios(unittest.TestCase):
             ScenarioDocument
         )
         structured_llm.invoke.assert_called_once()
+
+    def test_returns_fallback_when_gemini_claims_unsupported_form_submission(self):
+        page = {
+            **self.page,
+            "forms": [{"id": "contact-form"}],
+            "url": "https://example.com/contact",
+        }
+
+        invalid_scenario = self.scenario.model_copy(
+            update={
+                "source_url": page["url"],
+                "title": "Submit contact form",
+                "objective": "Verify contact form submission.",
+                "expected_result": (
+                    "The contact form submits a POST request "
+                    "with the populated field values."
+                ),
+            }
+        )
+
+        llm = Mock()
+        structured_llm = Mock()
+        structured_llm.invoke.return_value = ScenarioDocument(
+            scenarios=[invalid_scenario]
+        )
+        llm.with_structured_output.return_value = structured_llm
+
+        scenarios, source = generate_page_scenarios(
+            page,
+            {},
+            [],
+            llm,
+        )
+
+        self.assertEqual(source, "fallback")
+        self.assertGreater(len(scenarios), 0)
+
+        self.assertTrue(
+            all(
+                scenario.source_url == page["url"]
+                for scenario in scenarios
+            )
+        )
+
+        self.assertFalse(
+            any(
+                "post request" in scenario.expected_result.lower()
+                for scenario in scenarios
+            )
+        )
 
     def test_returns_fallback_when_llm_fails(self):
         llm = Mock()
