@@ -1,4 +1,3 @@
-
 import json
 import os
 import re
@@ -41,6 +40,157 @@ class TestCase(BaseModel):
 
 class TestCaseDocument(BaseModel):
     test_cases: list[TestCase]
+
+
+def validate_test_case_quality(
+    test_case: TestCase,
+) -> list[dict]:
+    """Return quality findings without modifying the test case."""
+
+    findings = []
+
+    def add_finding(severity: str, field: str, message: str):
+        findings.append(
+            {
+                "test_case_id": test_case.test_case_id,
+                "severity": severity,
+                "field": field,
+                "message": message,
+            }
+        )
+
+    required_fields = {
+        "test_case_id": test_case.test_case_id,
+        "scenario_id": test_case.scenario_id,
+        "title": test_case.title,
+        "objective": test_case.objective,
+        "source_url": test_case.source_url,
+        "expected_result": test_case.expected_result,
+    }
+
+    for field, value in required_fields.items():
+        if not value or not value.strip():
+            add_finding(
+                "High",
+                field,
+                f"{field.replace('_', ' ').capitalize()} is empty.",
+            )
+
+    if not test_case.test_steps:
+        add_finding(
+            "High",
+            "test_steps",
+            "Test case contains no steps.",
+        )
+
+    for index, step in enumerate(test_case.test_steps, start=1):
+        if not step.action or not step.action.strip():
+            add_finding(
+                "High",
+                "test_steps",
+                f"Step {index} has an empty action.",
+            )
+
+        if not step.expected_result or not step.expected_result.strip():
+            add_finding(
+                "High",
+                "test_steps",
+                f"Step {index} has an empty expected result.",
+            )
+
+        vague_step_results = (
+            "everything works",
+            "everything works as expected",
+            "the system works",
+            "the application works",
+            "it works as expected",
+        )
+
+        normalized_step_result = " ".join(
+            step.expected_result.casefold().split()
+        ).rstrip(" .!")
+
+        if normalized_step_result in vague_step_results:
+            add_finding(
+                "High",
+                "test_steps",
+                f"Step {index} has a generic expected result.",
+            )
+
+        data_dependent_actions = (
+            "enter ",
+            "type ",
+            "input ",
+            "fill ",
+            "select ",
+        )
+
+        normalized_action = step.action.casefold().strip()
+
+        if (
+            normalized_action.startswith(data_dependent_actions)
+            and not step.test_data.strip()
+        ):
+            add_finding(
+                "Medium",
+                "test_data",
+                f"Step {index} requires test data but none is provided.",
+            )
+
+        if step.step_number != index:
+            add_finding(
+                "Medium",
+                "test_steps",
+                f"Step number {step.step_number} should be {index}.",
+            )
+
+    vague_phrases = (
+        "test functionality",
+        "check functionality",
+        "test the system",
+        "check the system",
+        "verify the system",
+        "test everything",
+        "check everything",
+    )
+
+    for field in ("title", "objective"):
+        value = required_fields[field]
+
+        if value and value.strip():
+            normalized = " ".join(value.casefold().split())
+
+            if normalized in vague_phrases:
+                add_finding(
+                    "Medium",
+                    field,
+                    f"{field.replace('_', ' ').capitalize()} "
+                    "is too generic to identify the specific test.",
+                )
+
+    vague_expected_results = (
+        "everything works",
+        "everything works as expected",
+        "the system works",
+        "the application works",
+        "it works as expected",
+    )
+
+    expected_result = test_case.expected_result
+
+    if expected_result and expected_result.strip():
+        normalized_expected = " ".join(
+            expected_result.casefold().split()
+        ).rstrip(" .!")
+
+        if normalized_expected in vague_expected_results:
+            add_finding(
+                "High",
+                "expected_result",
+                "Expected result does not describe an observable outcome.",
+            )
+
+    return findings
 
 
 def fallback_test_case(scenario: dict, case_number: int) -> TestCase:
@@ -524,9 +674,37 @@ Scenario:
 
         all_cases.append(generated)
 
+    quality_findings = []
+
+    for case in all_cases:
+        quality_findings.extend(
+            validate_test_case_quality(case)
+        )
+
+    quality_summary = {
+        "total_cases_checked": len(all_cases),
+        "cases_with_findings": len(
+            {
+                finding["test_case_id"]
+                for finding in quality_findings
+            }
+        ),
+        "total_findings": len(quality_findings),
+        "high_findings": sum(
+            finding["severity"] == "High"
+            for finding in quality_findings
+        ),
+        "medium_findings": sum(
+            finding["severity"] == "Medium"
+            for finding in quality_findings
+        ),
+    }
+
     result = {
         "application_url": scenario_doc.get("application_url", ""),
         "total_scenarios": len(scenarios),
+        "quality_summary": quality_summary,
+        "quality_findings": quality_findings,
         "total_test_cases": len(all_cases),
         "cases_generated_with_gemini": gemini_count,
         "cases_generated_with_fallback": fallback_count,
@@ -542,6 +720,11 @@ Scenario:
     print(f"Generated with Gemini: {gemini_count}")
     print(f"Generated with fallback: {fallback_count}")
 
+    print("\nTest case quality:")
+    print(f"Cases checked: {quality_summary['total_cases_checked']}")
+    print(f"Cases with findings: {quality_summary['cases_with_findings']}")
+    print(f"High findings: {quality_summary['high_findings']}")
+    print(f"Medium findings: {quality_summary['medium_findings']}")
 
 if __name__ == "__main__":
     main()

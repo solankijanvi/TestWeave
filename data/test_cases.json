@@ -1,6 +1,14 @@
 {
   "application_url": "https://bovineguard.onrender.com/",
   "total_scenarios": 42,
+  "quality_summary": {
+    "total_cases_checked": 42,
+    "cases_with_findings": 0,
+    "total_findings": 0,
+    "high_findings": 0,
+    "medium_findings": 0
+  },
+  "quality_findings": [],
   "total_test_cases": 42,
   "cases_generated_with_gemini": 0,
   "cases_generated_with_fallback": 42,
